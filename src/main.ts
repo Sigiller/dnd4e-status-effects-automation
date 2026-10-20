@@ -2,6 +2,8 @@ import { registerCombatAnchoring } from "./combat-anchoring.js";
 import { MODULE_ID } from "./constants.js";
 import { registerPaletteSettings } from "./hud/palette-columns.js";
 import { createStatusDurationTokenHUD } from "./hud/StatusDurationTokenHUD.js";
+import { registerRelayGuard } from "./relay-guard.js";
+import { registerResync } from "./resync.js";
 import { registerSaveAutomation } from "./saves.js";
 import { StatusSettingsApp } from "./settings/StatusSettingsApp.js";
 import { getStatusOptions, onStatusOptionsChange, registerStatusOptions } from "./status-options.js";
@@ -19,6 +21,8 @@ Hooks.once("init", () => {
   hydrateStatusEffects();
   registerSaveAutomation();
   registerCombatAnchoring();
+  registerRelayGuard();
+  registerResync();
   CONFIG.Token.hudClass = createStatusDurationTokenHUD(CONFIG.Token.hudClass);
 });
 

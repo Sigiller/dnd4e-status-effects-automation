@@ -221,6 +221,57 @@ Notes:
 - Foundry's tooltip keeps the text it had when it opened; hover off and on to see an updated value.
 - Test-helper pitfall: icons scrolled to the top of the palette sit under the pinned duration row; clicks there hit duration buttons. Centre the icon before clicking.
 
+## M. Multi-client relay duplicates (`src/relay-guard.ts`) — 2026-10-15
+Investigating "players see removed/stacked statuses" (not reproduced; see notes). Found instead: dnd4e relays player → GM operations over its socket and every connected GM client handles them, so with two GM clients (two GM users, or one GM user in two windows) a player's effect application is created twice and relayed ongoing damage lands twice.
+
+Setup: GM "User for Claude Agent" (built-in browser, two windows for the same-user case), player Gigil (Chrome, owns a copy of Nia), the user's own Gamemaster window still on the old build; copies of Nia and a Kaorti Fallen on Testing Ground in an inactive combat.
+
+| # | Check | Result |
+|---|---|---|
+| M1 | Before the guard: Gigil casts Warlock's Curse (powerEffectType "all") on the Kaorti with two GM clients connected | [x] reproduced: 2 effects per cast, created 20 ms apart by the two GM users |
+| M2 | Guard, different GM users: the relay carries a stamped `_id`; the active GM creates exactly that effect | [x] created id == relayed id; the extra copy came only from the old-build Gamemaster window |
+| M3 | Guard, same GM user in two windows (both "active GM"): one cast | [x] one effect from that user (second creation rejected by the server as a duplicate id, handled silently, no error toast) |
+| M4 | Relayed ongoing damage (player ends their turn, next combatant has an ongoing effect) | [x] relay arrived once; the new-build client applied once, the old-build window applied again (two "Ongoing Damage" messages) |
+| M5 | Every GM client on the new build (Gamemaster window + two windows of "User for Claude Agent"): one cast, then the player ends their turn | [x] exactly one new effect (stamped id, by the active GM user); relayed ongoing damage applied once per *window* of the active GM user (twice here), never by the other GM user |
+
+Notes:
+- The reported symptom (players seeing a removed status, or two Dazed, while the GM sees one) was not reproduced: GM and player views matched after HUD add/remove, overlay toggle, value clicks, power-applied effects, turn changes and NPC saves. The Oct 14 session ran on another host (this world is a copy); its data shows a single GM client and no same-instant duplicate pairs. Deleted effects leave no trace, so the stale-icon case can't be examined from data. Core reconnects silently after a drop under 5 s without resyncing, so a player with a brief connection blip keeps any effect deleted during the blip until they reload.
+- Limitation: relayed ongoing damage to two windows of the *same* GM user is not deduped (no idempotency key available); keep one GM window open.
+
+## N. "Players see a removed status / two Dazed" — reproduced via a short connection drop (2026-10-15)
+Setup: GM in the built-in browser, player Gigil in Chrome viewing Testing Ground, an unlinked NPC token A (base actor "DSEA QA Thrall" carrying an inherited Dazed, plus token-level Dazed effects).
+
+| # | Check | Result |
+|---|---|---|
+| N1 | Inherited Dazed (on the base actor) shows on every unlinked token of that actor; adding a token-level Dazed gives two icons on both clients | [x] consistent |
+| N2 | Palette-style removal of both (one `deleteEmbeddedDocuments` with the inherited id → tombstone, the own id → delete) | [x] both clients 0; tombstone present on both |
+| N3 | Player's socket dropped for ~3.2 s (`game.socket.disconnect()` / `connect()`), GM deletes one Dazed during the gap | [x] player reconnects silently (no notification, no reload) and keeps the deleted Dazed; GM shows none |
+| N4 | GM then adds a new Dazed to the same token | [x] the player's stale copy disappears (the delta is rebuilt on the next change to that token) |
+| N5 | Token has two Dazed; player drops ~3.2 s; GM removes both in one operation during the gap | [x] **player shows two Dazed, GM shows none** (the reported symptom) |
+| N6 | Player reloads (F5) | [x] cleared |
+
+Mechanism (core, not module): `Game#connect` only reloads the page when a reconnect took 5 s or longer (`reconnectTimeRequireRefresh`); shorter drops reconnect without resyncing, so every document change broadcast during the gap is lost on that client until the next change to the same document, or a reload. Any removal path (palette right-click, saves, turn expiry, sheet) is affected equally. Mitigated by the resync in section O.
+
+Also noted: the world's dnd4e custom-status setting overrides "dazed" with core's `icons/svg/daze.svg`; several base NPC actors carry conditions (Doorkeeper: Dazed/Dominated/Dead/...; Rukanyr: Regeneration) that every unlinked token of that actor inherits; Kaorti Cyst has several same-named tokens ("Anxious Kaorti Thrall" ×2, "Envious Kaorti Thrall" ×2) and the dead Skybleeder shares its square with an Infectious Pallor token (overlapping icon columns).
+
+## O. Status effect resync after a reconnect (`src/resync.ts`) — 2026-10-16
+Setup: GM "User for Claude Agent" (built-in browser), player Gigil (Chrome; owner of the test actors for O5/O7), Testing Ground with base actor "DSEA QA Thrall" (carrying an inherited Dazed), unlinked tokens A/B of it and a linked token L ("DSEA QA Linked"). Drops are simulated with `game.socket.io.engine.close()` plus a fixed reconnection delay, so socket.io's own automatic reconnection runs (disconnect → io.reconnect → connect → session); the other side's operations are scheduled 1.2 s into the gap. All test documents deleted and the scene's ownership restored afterwards.
+
+| # | Check | Result |
+|---|---|---|
+| O1 | Player drops 3 s; GM deletes A's inherited Dazed and own Weakened in one op, renames B's Attack Down and adds Blinded, replaces L's Slowed with Stunned | [x] 113 ms after reconnect the player matches the GM (A empty, B 3 effects, L Stunned) |
+| O2 | Player drops 2 s; nothing changes meanwhile | [x] "in sync" (60 ms), no notification, nothing replayed |
+| O3 | Spurious changes: for two untouched effects the server's raw data differed from the client source (`system` has no data model on the server) and O1 counted 8 changes instead of 6 | [x] fetched sources are normalised through the client ActiveEffect model; O2 and O4–O7 count exactly the real changes |
+| O4 | The reported case: B shows two Dazed (inherited + token-level); player drops 3 s; GM removes both in one op and changes Attack Down's value | [x] player ends with no Dazed and "Attack Down −5" (value −5); 3 changes |
+| O5 | GM drops 3 s while the player deletes B's Attack Down, adds Marked to L (linked) and Prone to A (unlinked) | [x] GM matches; exactly 3 changes; dnd4e `managePeers` not called on the GM (replays are attributed to the modifying user) |
+| O6 | Player on Kaorti Cyst drops 3 s while the GM changes Testing Ground (Prone off A, Blinded on B); player then views Testing Ground | [x] Kaorti Cyst reported in sync; Testing Ground resynced on canvasReady with 2 changes |
+| O7 | GM drops 3 s while the player creates a save-ends effect on L | [x] the replayed effect is `isExpiryTrackable` and in `ActiveEffect.registry` on the GM, same as one created live |
+
+Notes:
+- Cost on this world: one Token get for the viewed scene (19 tokens ≈ 29 KB, 24 ms) plus one ActiveEffect get per distinct actor on it (≈ 7 ms each), all in parallel; the replay goes through core's own `modifyDocumentBatch` handler, so tokens, sheets, the HUD and hooks behave as for a live broadcast (animations suppressed).
+- Not covered: effects embedded in items, and other changes lost in the gap (hit points, positions, chat, combat turn) — most self-heal with their next change. Two rare ActorDelta restore cases (a tombstone that disappeared, an override reverted to the inherited version) are skipped. Core's page reload for drops of 5 s or longer is unchanged.
+- The canvas of a hidden browser pane redraws late (paused animation frames); verify icons with the pane visible.
+
 ## Results — 2026-10-10 (Foundry 14.367, dnd4e 0.9.2, browser run as GM "Assistant")
 
 Run on the "Testing Ground" scene with throwaway NPCs (L1 tier 1, L12 tier 2) in a separate combat. All test actors, tokens, combat and chat messages were deleted afterwards. The original combat was left as found.

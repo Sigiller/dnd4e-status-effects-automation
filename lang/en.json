@@ -13,5 +13,6 @@
   "DSEA.Settings.Save": "Save Changes",
   "DSEA.Settings.StartValue": "Start",
   "DSEA.Settings.Step": "Step",
-  "DSEA.Settings.ClickHint": "In the palette: left-click adds a status or raises its value by the step, right-click lowers the value (removing the status at 0) or removes a status without a value, Shift+left-click toggles the overlay."
+  "DSEA.Settings.ClickHint": "In the palette: left-click adds a status or raises its value by the step, right-click lowers the value (removing the status at 0) or removes a status without a value, Shift+left-click toggles the overlay.",
+  "DSEA.Resync.Applied": "Re-synced {count} status effect change(s) after reconnecting."
 }
